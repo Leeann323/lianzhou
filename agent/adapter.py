@@ -387,6 +387,10 @@ class Adapter:
 		self.last_frame_ts = 0.0
 		self.frames = 0
 		self.size = {'width': 1280, 'height': 860}
+		self.viewport = None  # 投屏时强制出来的视口尺寸（= 面板尺寸），None 表示不强制
+		self.cast_poll = False  # True：窗口在屏幕外，screencast 帧不可靠，改成轮询截图
+		self._last_shot = 0
+		self._last_change = 0.0  # 最近一次画面真的变了的时间
 		self.last_url = ''
 
 	# ---------- 基础 ----------
@@ -592,7 +596,8 @@ class Adapter:
 			'--hide-crash-restore-bubble',
 			'--lang=zh-CN',
 			f"--window-size={self.size['width']},{self.size['height']}",
-			f"--window-position={int(params.get('windowX', 0))},{int(params.get('windowY', 0))}",
+			# 默认开到屏幕外：面板里看的是 screencast 帧，点「接管」才把真实窗口挪回来
+			f"--window-position={int(params.get('windowX', OFFSCREEN))},{int(params.get('windowY', OFFSCREEN))}",
 			params.get('startUrl') or 'about:blank',
 		]
 		log('launch chrome directly on port', self.port)
@@ -704,14 +709,26 @@ class Adapter:
 	async def _start_cast(self) -> None:
 		if self.page_link is None:
 			return
+		# 窗口挪到屏幕外之后 Chrome 不再合成真实像素，Page.startScreencast 推过来的帧是
+		# 一片空白；Page.captureScreenshot 却能拿到真画面（已验证）。所以屏幕外一律走轮询截图。
+		self.cast_poll = self.viewport is not None
+		if self.cast_poll:
+			try:
+				await self.page_link.send('Page.stopScreencast')
+			except Exception:
+				pass
+			self._start_poller()
+			return
 		try:
+			vp = self.viewport or {'width': self.size['width'], 'height': self.size['height'], 'dpr': 1}
+			scale = float(vp.get('dpr') or 1)
 			await self.page_link.send(
 				'Page.startScreencast',
 				{
 					'format': 'jpeg',
 					'quality': 62,
-					'maxWidth': self.size['width'],
-					'maxHeight': self.size['height'],
+					'maxWidth': max(320, int(int(vp['width']) * scale)),
+					'maxHeight': max(240, int(int(vp['height']) * scale)),
 					'everyNthFrame': 1,
 				},
 			)
@@ -732,8 +749,15 @@ class Adapter:
 		data = res.get('data')
 		if not data:
 			return
+		h = hash(data)
+		if h == self._last_shot:
+			return
+		self._last_shot = h
+		self._last_change = time.time()
 		self.frames += 1
-		emit({'event': 'frame', 'data': {'jpeg': data, 'w': self.size['width'], 'h': self.size['height'], 'seq': self.frames}})
+		emit(
+			{'event': 'frame', 'data': {'jpeg': data, 'w': self.size['width'], 'h': self.size['height'], 'seq': self.frames}}
+		)
 
 	def _start_poller(self) -> None:
 		if self._poller is None or self._poller.done():
@@ -747,9 +771,21 @@ class Adapter:
 	async def _poll_frames(self) -> None:
 		"""screencast 0.65s 没帧就补一枪截图：屏幕外的窗口不会自己出帧。"""
 		try:
+			ticks = 0
 			while True:
-				await asyncio.sleep(0.5)
+				if self.cast_poll:
+					# 画面刚变过就快点跟（4~5 fps），一直不动就放慢，别白烧 CPU
+					busy = (time.time() - self._last_change) < 2.5
+					await asyncio.sleep(0.22 if busy else 0.7)
+				else:
+					await asyncio.sleep(0.5)
 				if self.page_link is None:
+					continue
+				if self.cast_poll:
+					ticks += 1
+					if ticks % 5 == 0:
+						await self._guard_minimized()
+					await self._capture()
 					continue
 				if time.time() - self.last_frame_ts < 0.65:
 					continue
@@ -817,6 +853,8 @@ class Adapter:
 
 	async def browser_show(self, params: dict) -> dict:
 		"""把真实 Chrome 窗口弹到屏幕上（人工接管）。"""
+		await self._clear_viewport()
+		await self._start_cast()
 		if self.embedded:
 			return await self.browser_popout(params)
 		width = int(params.get('width') or self.size['width'])
@@ -832,40 +870,139 @@ class Adapter:
 	async def browser_hide(self, params: dict) -> dict:
 		if self.embedded:
 			return {'ok': True, 'embedded': True}
-		"""把窗口压到最底层：窗口在桌面内 Chrome 才会出帧，但用户看不见它。"""
-		try:
-			import ctypes
-			from ctypes import wintypes
+		"""把窗口挪回屏幕外（默认状态）：面板用 screencast 帧，用户看不见真窗口。
 
-			user32, _ = _win32()
-			user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+		注意：不能只用 Browser.setWindowBounds，Chrome 会把窗口坐标夹回显示器范围，
+		必须直接 SetWindowPos 才能真的挪到 -16384 这种屏幕外位置。
+		"""
+		try:
 			hwnd = await asyncio.to_thread(self._chrome_hwnd)
-			user32.SetWindowPos(hwnd, wintypes.HWND(1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)  # BOTTOM, NOSIZE, NOMOVE, NOACTIVATE
+			self._unminimize(hwnd)
+			_, _, w, h = _window_rect(hwnd)
+			if w < 400 or h < 300:
+				# 最小化状态下读到的矩形不可信，用投屏尺寸兜底
+				cs = getattr(self, 'cast_size', None) or {}
+				w = int(cs.get('width') or 1280) * int(cs.get('dpr') or 1)
+				h = int(cs.get('height') or 800) * int(cs.get('dpr') or 1) + 96
+			_set_pos(hwnd, OFFSCREEN, OFFSCREEN, w or self.size['width'], h or self.size['height'], SWP_NOZORDER | SWP_NOACTIVATE)
+			cs = getattr(self, 'cast_size', None)
+			if cs:
+				await self._apply_viewport(cs['width'], cs['height'], cs.get('dpr') or 1)
+				await self._start_cast()
 			await self._capture()
-			return {'ok': True, 'behind': True}
+			return {'ok': True, 'offscreen': True}
 		except Exception as exc:
-			log('send to back failed:', type(exc).__name__, exc)
-		bounds = {'left': OFFSCREEN, 'top': OFFSCREEN}
-		await self.browser_link.send('Browser.setWindowBounds', {'windowId': await self._window_id(), 'bounds': bounds})
+			log('hide: set pos failed', type(exc).__name__, exc)
+		try:
+			bounds = {'left': OFFSCREEN, 'top': OFFSCREEN}
+			await self.browser_link.send('Browser.setWindowBounds', {'windowId': await self._window_id(), 'bounds': bounds})
+			await self._capture()
+			return {'ok': True, 'offscreen': True}
+		except Exception as exc:
+			log('hide: setWindowBounds failed', type(exc).__name__, exc)
 		return {'ok': True}
+
+	async def _apply_viewport(self, width: int, height: int, dpr: float) -> None:
+		"""把浏览器视口强制成面板尺寸（CSS 像素）。
+
+		投屏帧抓的就是「视口」。只要视口宽高比 == 面板宽高比，画面看起来就是
+		「整个浏览器按等比缩小铺满面板」，既不会变形也不会留黑边。
+		"""
+		if self.page_link is None:
+			return
+		width = max(200, int(width))
+		height = max(200, int(height))
+		dpr = max(0.5, float(dpr or 1))
+		self.viewport = {'width': width, 'height': height, 'dpr': dpr}
+		try:
+			await self.page_link.send(
+				'Emulation.setDeviceMetricsOverride',
+				{
+					'width': width,
+					'height': height,
+					'deviceScaleFactor': dpr,
+					'mobile': False,
+					'screenWidth': width,
+					'screenHeight': height,
+					'positionX': 0,
+					'positionY': 0,
+				},
+			)
+		except Exception as exc:
+			log('setDeviceMetricsOverride failed:', type(exc).__name__, exc)
+			return
+		# 真实窗口也得够大，否则 Chrome 会把模拟出来的视口裁掉
+		try:
+			hwnd = self.hwnd or await asyncio.to_thread(self._chrome_hwnd)
+			self.hwnd = hwnd
+			_, _, cw, ch = _window_rect(hwnd)
+			need_w = int(width * dpr)
+			need_h = int(height * dpr) + int(96 * dpr)
+			if cw < need_w or ch < need_h:
+				_set_pos(
+					hwnd, OFFSCREEN, OFFSCREEN, max(cw, need_w), max(ch, need_h), SWP_NOZORDER | SWP_NOACTIVATE
+				)
+		except Exception as exc:
+			log('resize window for viewport failed:', type(exc).__name__, exc)
+
+	def _unminimize(self, hwnd: int) -> None:
+		"""屏幕外的窗口被 Windows 顺手最小化后，GetWindowRect 会退化成一两百像素的假
+		尺寸（窗口会越缩越小），截图也永远是同一张旧画面。这里把它拉回正常状态。"""
+		try:
+			user32, _ = _win32()
+			if not user32.IsIconic(hwnd):
+				return False
+			user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE：不抢焦点地恢复
+			time.sleep(0.12)
+			return True
+		except Exception:
+			return False
+
+	async def _guard_minimized(self) -> None:
+		"""投屏轮询里顺带看一眼：被最小化了就恢复并重新挪到屏幕外。"""
+		hwnd = self.hwnd
+		if not hwnd:
+			return
+		try:
+			user32, _ = _win32()
+			if not user32.IsIconic(hwnd):
+				return
+			user32.ShowWindow(hwnd, 4)
+			await asyncio.sleep(0.12)
+			cs = getattr(self, 'cast_size', None) or {}
+			w = int(cs.get('width') or 1280) * int(cs.get('dpr') or 1)
+			h = int(cs.get('height') or 800) * int(cs.get('dpr') or 1) + 96
+			_set_pos(hwnd, OFFSCREEN, OFFSCREEN, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+			self._last_shot = 0
+			log('window got minimized while offscreen; restored and pushed out again')
+		except Exception as exc:
+			log('guard_minimized failed:', type(exc).__name__, exc)
+
+	async def _clear_viewport(self) -> None:
+		"""接管时把模拟视口撤掉：真实窗口按自己的尺寸显示（不然页面会被缩成一小块）。"""
+		if self.page_link is None:
+			return
+		self.viewport = None
+		try:
+			await self.page_link.send('Emulation.clearDeviceMetricsOverride')
+		except Exception as exc:
+			log('clearDeviceMetricsOverride failed:', type(exc).__name__, exc)
 
 	async def browser_resize(self, params: dict) -> dict:
 		width = int(params.get('width') or 1280)
 		height = int(params.get('height') or 860)
-		self.size = {'width': width, 'height': height}
+		dpr = float(params.get('dpr') or 1)
 		if self.embedded and self.hwnd:
-			import ctypes
-
 			user32, _ = _win32()
 			user32.MoveWindow(
 				self.hwnd, int(params.get('x') or 0), int(params.get('y') or 0), width, height, True
 			)
 			return {'ok': True, 'embedded': True}
-		await self.browser_link.send(
-			'Browser.setWindowBounds', {'windowId': await self._window_id(), 'bounds': {'width': width, 'height': height}}
-		)
+		self.cast_size = {'width': width, 'height': height, 'dpr': dpr}
+		await self._apply_viewport(width, height, dpr)
 		await self._start_cast()
-		return {'ok': True, 'size': self.size}
+		await self._capture()
+		return {'ok': True, 'size': self.size, 'viewport': self.viewport}
 
 	# ---------- 嵌入 / 弹出（Win32 SetParent） ----------
 
@@ -899,15 +1036,21 @@ class Adapter:
 		"""解除从属关系，变成普通独立窗口（人工接管）。"""
 		import ctypes
 
+		await self._clear_viewport()
 		user32, _ = _win32()
 		hwnd = self.hwnd or await asyncio.to_thread(self._chrome_hwnd)
 		_set_owner(hwnd, 0)
+		self._unminimize(hwnd)
 		if self.style_backup:
 			user32.SetWindowLongW(hwnd, GWL_STYLE, self.style_backup)
+		cs = getattr(self, 'cast_size', None) or {}
+		base_w = int(cs.get('width') or 1280)
+		base_h = int(cs.get('height') or 800)
+		base_dpr = float(cs.get('dpr') or 1)
 		x = int(params.get('x') or 160)
 		y = int(params.get('y') or 120)
-		w = int(params.get('width') or max(900, self.size['width']))
-		h = int(params.get('height') or max(640, self.size['height']))
+		w = int(params.get('width') or max(1000, int(base_w * base_dpr)))
+		h = int(params.get('height') or max(700, int(base_h * base_dpr)))
 		_set_pos(hwnd, x, y, w, h, SWP_SHOWWINDOW)
 		user32.SetForegroundWindow(hwnd)
 		self.placed = False
@@ -939,7 +1082,10 @@ class Adapter:
 		return hwnd
 
 	async def browser_embed(self, params: dict) -> dict:
-		"""把真实的 Chrome 窗口 SetParent 到 Electron 窗口里，铺满指定矩形（物理像素）。"""
+		"""把真实的 Chrome 窗口 SetParent 到 Electron 窗口里，铺满指定矩形（物理像素）。
+
+		默认模式不用它（默认走屏幕外窗口 + screencast 帧），留作「嵌入」这种备选形态。
+		"""
 		import ctypes
 
 		user32, _ = _win32()
@@ -948,11 +1094,11 @@ class Adapter:
 			raise AdapterError('E202', '缺少父窗口句柄', '')
 		hwnd = await asyncio.to_thread(self._chrome_hwnd)
 		style = user32.GetWindowLongW(hwnd, GWL_STYLE)
-		if not self.embedded:
+		if not self.style_backup:
 			self.style_backup = style
 		user32.SetWindowLongW(hwnd, GWL_STYLE, (style | WS_CHILD | WS_VISIBLE) & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME))
 		res = user32.SetParent(hwnd, parent)
-		if not self.embedded and ctypes.get_last_error() != 0 and not res:
+		if ctypes.get_last_error() != 0 and not res:
 			log('SetParent warning err=', ctypes.get_last_error())
 		self.embedded = True
 		self._stop_poller()
@@ -960,6 +1106,7 @@ class Adapter:
 		y = int(params.get('y') or 0)
 		w = int(params.get('width') or self.size['width'])
 		h = int(params.get('height') or self.size['height'])
+		self.size = {'width': w, 'height': h}
 		user32.MoveWindow(hwnd, x, y, w, h, True)
 		user32.ShowWindow(hwnd, SW_SHOW)
 		return {'ok': True, 'hwnd': hwnd, 'rect': [x, y, w, h]}

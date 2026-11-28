@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('lz', {
     boot: () => ipcRenderer.invoke('agent:boot'),
     goto: (url) => ipcRenderer.invoke('agent:goto', { url }),
     takeover: (on) => ipcRenderer.invoke('agent:takeover', { on }),
+    resize: (width, height, dpr) => ipcRenderer.invoke('agent:resize', { width, height, dpr }),
     embed: (rect) => ipcRenderer.invoke('agent:embed', rect),
     place: (rect) => ipcRenderer.invoke('agent:place', rect),
     popout: (rect) => ipcRenderer.invoke('agent:popout', rect),

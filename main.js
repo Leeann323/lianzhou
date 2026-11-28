@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -334,7 +334,13 @@ async function prepareBundledAgent() {
   const zip = bundled.payloadZip();
   if (s.agent && s.agent.dir && fs.existsSync(path.join(s.agent.dir, 'adapter.py'))) {
     if (!zip || !installedIsStale(s.agent.dir, zip)) {
-      setBundledPrep({ state: 'ready', message: '引擎就绪', progress: 100, version: s.agent.version });
+      setBundledPrep({
+        state: 'ready',
+        message: '引擎就绪',
+        progress: 100,
+        version: s.agent.version,
+        record: s.agent,
+      });
       return;
     }
     // 启动阶段还没有人拉起 adapter，可以安全删旧目录
@@ -448,12 +454,36 @@ ipcMain.handle('agent:goto', async (_e, { url }) => {
   }
 });
 
+/* 挪 Chrome 窗口时 Windows 偶尔会连我们的主窗口一起收起来，这里兜一下 */
+function keepWindowUp() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+  } catch {}
+}
+
 ipcMain.handle('agent:takeover', async (_e, { on }) => {
   const a = getAgent();
   if (!a) return { ok: false, code: 'E200', message: '引擎未运行' };
   try {
-    await a.takeover(!!on);
-    return { ok: true, on: !!on };
+    const r = await a.takeover(!!on);
+    keepWindowUp();
+    return { ok: true, ...r, on: !!on };
+  } catch (e) {
+    return { ok: false, code: e.code || 'E202', message: e.message };
+  }
+});
+
+ipcMain.handle('agent:resize', async (_e, { width, height, dpr }) => {
+  const a = getAgent();
+  if (!a) return { ok: false, code: 'E200', message: '引擎未运行' };
+  try {
+    // 传 CSS 像素 + DPR：adapter 用 Emulation 把视口设成面板大小，
+    // 投屏帧比例就跟面板一致（画面 = 整个浏览器等比缩小铺满）
+    const scale = Number(dpr) > 0 ? Number(dpr) : 1;
+    const r = await a.resize(Number(width) || 900, Number(height) || 700, scale);
+    return { ok: true, ...r };
   } catch (e) {
     return { ok: false, code: e.code || 'E202', message: e.message };
   }
@@ -500,17 +530,29 @@ ipcMain.handle('agent:place', async (_e, rect) => {
   }
 });
 
-ipcMain.handle('agent:embed', async (_e, rect) => {  const a = getAgent();
+ipcMain.handle('agent:embed', async (_e, rect) => {
+  const a = getAgent();
   if (!a) return { ok: false, code: 'E200', message: '引擎未运行' };
   try {
+    // 和 agent:place 一样换算：CSS 像素 → 屏幕物理像素
+    const cb = win.getContentBounds();
+    let sf = 1;
+    try {
+      sf = screen.getDisplayNearestPoint({ x: Math.round(cb.x), y: Math.round(cb.y) }).scaleFactor || 1;
+    } catch {}
+    const dpr = Number(rect.dpr) || sf;
+    const x = Math.round(cb.x * sf + (rect.left || 0) * dpr);
+    const y = Math.round(cb.y * sf + (rect.top || 0) * dpr);
     const r = await a.call(
       'browser.embed',
       {
         parent: parentHandle(),
-        x: Math.round(rect.x || 0),
-        y: Math.round(rect.y || 0),
-        width: Math.round(rect.width || 900),
-        height: Math.round(rect.height || 700),
+        x,
+        y,
+        width: Math.round((rect.width || 900) * dpr),
+        height: Math.round((rect.height || 700) * dpr),
+        dpr,
+        cropToolbar: true,
       },
       30000
     );
@@ -525,8 +567,33 @@ ipcMain.handle('agent:popout', async (_e, rect) => {
   const a = getAgent();
   if (!a) return { ok: false, code: 'E200', message: '引擎未运行' };
   try {
-    const r = await a.call('browser.popout', rect || {}, 20000);
+    // rect 是 CSS 像素；Chrome 窗口按屏幕物理像素摆，2x 屏上要乘缩放比
+    let sf = 1;
+    try {
+      const cb = win.getContentBounds();
+      sf = screen.getDisplayNearestPoint({ x: Math.round(cb.x), y: Math.round(cb.y) }).scaleFactor || 1;
+    } catch {}
+    const q = rect || {};
+    const scaled = {};
+    for (const k of ['x', 'y', 'width', 'height']) {
+      if (q[k] !== undefined && q[k] !== null) scaled[k] = Math.round(Number(q[k]) * sf);
+    }
+    // 再夹一次，别让窗口比屏幕还大（workArea 是 DIP，这里都换算成物理像素）
+    try {
+      const cb = win.getContentBounds();
+      const wa = screen.getDisplayNearestPoint({ x: Math.round(cb.x), y: Math.round(cb.y) }).workArea;
+      const wPx = Math.round(wa.width * sf);
+      const hPx = Math.round(wa.height * sf);
+      const xPx = Math.round(wa.x * sf);
+      const yPx = Math.round(wa.y * sf);
+      if (scaled.width) scaled.width = Math.min(scaled.width, wPx - 40);
+      if (scaled.height) scaled.height = Math.min(scaled.height, hPx - 40);
+      if (scaled.x !== undefined) scaled.x = Math.max(xPx, Math.min(scaled.x, xPx + wPx - (scaled.width || 400)));
+      if (scaled.y !== undefined) scaled.y = Math.max(yPx, Math.min(scaled.y, yPx + hPx - (scaled.height || 300)));
+    } catch {}
+    const r = await a.call('browser.popout', scaled, 20000);
     a.embedded = false;
+    keepWindowUp();
     return { ok: true, ...r };
   } catch (e) {
     return { ok: false, code: e.code || 'E202', message: e.message };

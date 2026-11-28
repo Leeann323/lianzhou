@@ -256,6 +256,16 @@ class AgentHost extends EventEmitter {
     return this.call(on ? 'browser.show' : 'browser.hide', { width: this.width, height: this.height }, 15000);
   }
 
+  /* 让浏览器视口跟面板一样大，投屏帧就不会出现黑边 */
+  async resize(width, height, dpr) {
+    await this.ensureBrowser();
+    return this.call(
+      'browser.resize',
+      { width: Math.round(width), height: Math.round(height), dpr: Number(dpr) || 1 },
+      20000,
+    );
+  }
+
   async task({ text, model, maxSteps }) {
     await this.ensureBrowser();
     this.taskRunning = true;

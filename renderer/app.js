@@ -317,6 +317,16 @@ function applyBundledState(b) {
       state.setup.agent = b.record;
       state.setup.currentStep = Math.max(3, state.setup.currentStep || 1);
       renderAgentCard(b.record);
+    } else {
+      // 刚启动时 setup.json 里可能还没有 agent 记录（展开完成前），回来补一次
+      lz.setup()
+        .then((s) => {
+          state.setup = s.setup;
+          state.settings = s.settings;
+          if (s.setup.agent) renderAgentCard(s.setup.agent);
+          renderTicks();
+        })
+        .catch(() => {});
     }
     renderTicks();
     return;
@@ -411,6 +421,7 @@ function onProviderChange() {
   $('modelVision').checked = !!p.vision;
   $('modelResult').textContent = '';
   $('modelResult').className = 'testresult';
+  if ($('keyNote')) updateKeyNote();
 }
 
 function restoreModelForm() {
@@ -425,6 +436,28 @@ function restoreModelForm() {
     $('modelVision').checked = !!state.setup.model.vision;
   }
   if (state.setup.model?.hasKey) $('modelKey').placeholder = '已保存，留空即沿用';
+  updateKeyNote();
+}
+
+/* API Key 不回显，但要让用户看得见「已经绑过了」，否则空输入框很像没配 */
+function maskKey(k) {
+  if (!k) return '';
+  return k.length <= 8 ? '****' : k.slice(0, 3) + '****' + k.slice(-4);
+}
+
+function updateKeyNote() {
+  const note = $('keyNote');
+  if (!note) return;
+  const id = $('modelProvider') ? $('modelProvider').value : '';
+  const saved = ((state.settings || {}).providers || {})[id];
+  const key = saved && saved.apiKey ? saved.apiKey : '';
+  const has = !!key || !!state.setup.model?.hasKey;
+  note.hidden = !has;
+  if (!has) return;
+  note.classList.remove('err');
+  note.textContent = key
+    ? '✓ 已绑定 Key：' + maskKey(key) + '（留空就是继续用它）'
+    : '✓ 已经存过 Key（留空就是继续用它，想换直接填新的）';
 }
 
 function modelForm() {
@@ -471,6 +504,11 @@ async function finishSetup() {
   clearErr('modelErr');
   const saved = await lz.saveModel(m);
   state.setup = saved.setup;
+  try {
+    const fresh = await lz.setup();
+    state.settings = fresh.settings;
+  } catch {}
+  updateKeyNote();
   const done = await lz.finish();
   state.setup = done.setup;
   showShell();
@@ -597,6 +635,8 @@ const live = {
   frames: 0,
   started: false,
   takeover: false,
+  embedMode: false,
+  embedded: false,
   steps: [],
 };
 
@@ -658,7 +698,36 @@ async function bootAgent() {
   if (r.browser && r.browser.url) $('addrInput').value = r.browser.url;
   refreshSendEnabled();
   addStep({ phase: 'ready', text: '浏览器已就绪：' + ((r.browser && r.browser.browserVersion) || 'Chrome') });
-  await placeBrowser();
+  await enterCast();
+}
+
+/* 默认：真实 Chrome 窗口留在屏幕外，面板看 screencast 帧，桌面上不会冒出浏览器窗口。
+   点「接管」才把真窗口挪到屏幕上给用户操作，再点「收回」放回去。 */
+async function enterCast() {
+  const r = await lz.agent.takeover(false);
+  live.takeover = false;
+  live.embedMode = false;
+  live.embedded = false;
+  live.placed = false;
+  setTakeoverUi(false);
+  if (!r.ok) {
+    // 移不出屏幕就退回「摆进面板」，至少画面是活的
+    toast('浏览器窗口没能移出屏幕：' + r.message);
+    await placeBrowser();
+    return;
+  }
+  live.canvas.hidden = false;
+  showEmpty(false);
+  // 让浏览器视口跟面板一样大：投屏帧刚好填满，不出现黑边
+  const pr = paneRect();
+  lz.agent.resize(pr.width, pr.height, pr.dpr).catch(() => {});
+}
+
+function setTakeoverUi(on) {
+  const btn = $('btnTakeover');
+  if (!btn) return;
+  btn.textContent = on ? '收回' : '接管';
+  btn.classList.toggle('on', on);
 }
 
 
@@ -683,6 +752,7 @@ async function placeBrowser() {
     toast('浏览器窗口摆放失败：' + r.message);
     return;
   }
+  live.embedMode = true;
   live.placed = true;
   live.canvas.hidden = true;
   showEmpty(false);
@@ -694,10 +764,15 @@ async function placeBrowser() {
 
 function watchPlace() {
   const again = () => {
-    const ready = $('statusAgent') && $('statusAgent').dataset.state === 'ready';
-    if (!live.placed && !ready) return;
+    // 默认是投屏模式：窗口尺寸变了让浏览器视口跟着面板走
+    if (live.takeover) return;
     clearTimeout(placeTimer);
-    placeTimer = setTimeout(() => placeBrowser(), 120);
+    placeTimer = setTimeout(() => {
+      if (live.embedded) return lz.agent.embed(paneRect());
+      if (live.embedMode) return placeBrowser();
+      const pr = paneRect();
+      lz.agent.resize(pr.width, pr.height, pr.dpr).catch(() => {});
+    }, 150);
   };
   window.addEventListener('resize', again);
   window.addEventListener('focus', again);
@@ -768,7 +843,7 @@ async function queueFrame(d) {
       live.ctx.drawImage(bmp, 0, 0);
       bmp.close();
       live.frames += 1;
-      showEmpty(false);
+      if (!live.takeover) showEmpty(false);
     } catch (e) {
       /* 单帧解码失败不影响下一帧 */
     }
@@ -856,15 +931,31 @@ function bindAddr() {
 }
 
 async function toggleTakeover() {
-  const btn = $('btnTakeover');
-  const want = !live.takeover;
-  const r = want ? await lz.agent.popout({ x: 120, y: 80, width: 1280, height: 840 }) : await lz.agent.place(paneRect());
-  if (!r.ok) return toast('接管失败：' + r.message);
-  live.takeover = want;
-  live.placed = !want;
-  btn.textContent = want ? '收回' : '接管';
-  btn.classList.toggle('on', want);
-  toast(want ? '已弹出为独立窗口，你可以直接操作；点“收回”回来' : '已收回面板');
+  if (!live.takeover) {
+    // 弹出窗口按屏幕可用区域自适应，别比屏幕还大
+    const aw = Math.max(720, (window.screen && screen.availWidth) || 1280);
+    const ah = Math.max(520, (window.screen && screen.availHeight) || 800);
+    const pw = Math.min(1280, aw - 120);
+    const ph = Math.min(900, ah - 100);
+    let r = await lz.agent.popout({
+      x: Math.round((aw - pw) / 2),
+      y: Math.round((ah - ph) / 2),
+      width: Math.round(pw),
+      height: Math.round(ph),
+    });
+    if (!r.ok) r = await lz.agent.takeover(true);
+    if (!r.ok) return toast('接管失败：' + r.message);
+    live.takeover = true;
+    live.embedded = false;
+    live.placed = false;
+    setTakeoverUi(true);
+    showEmpty(true, '浏览器已弹出为独立窗口', '在那边手动操作（登录、验证码、点击都可以），做完点「收回」回到面板。');
+    toast('已弹出浏览器窗口；操作完点「收回」');
+  } else {
+    live.takeover = false;
+    await enterCast();
+    toast('已收回面板');
+  }
 }
 
 async function stopTask() {
