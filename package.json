@@ -1,0 +1,62 @@
+{
+  "name": "lianzhou",
+  "productName": "莲舟",
+  "version": "0.2.1",
+  "description": "莲舟 · Windows 11 浏览器 Agent 工作台",
+  "main": "main.js",
+  "author": "lianzhou",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "icon": "python scripts/make-icon.py",
+    "dev": "set LIANZHOU_DEV=1&& electron .",
+    "dev:agent-launch": "set LIANZHOU_AGENT_LAUNCHES=1&& electron .",
+    "test:agent": "node scripts/test-agent.js",
+    "test:bundled": "node scripts/test-bundled.js",
+    "test:e2e": "node scripts/test-e2e.js",
+    "test:install": "node scripts/test-install.js",
+    "test:smoke": "node scripts/test-smoke.js",
+    "cdp": "node scripts/cdp.js",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.lianzhou.app",
+    "productName": "莲舟",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "src/**/*",
+      "assets/icon.ico",
+      "assets/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-agent",
+        "to": "agent",
+        "filter": ["*.zip"]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "portable": {
+      "artifactName": "LianZhou-${version}-win11-x64.exe"
+    },
+    "compression": "normal"
+  }
+}

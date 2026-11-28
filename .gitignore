@@ -1,0 +1,12 @@
+node_modules/
+.data/
+.data-test/
+dist/
+dist-agent/
+build/*
+!build/fetch_python.py
+!build/ui_blocks.py
+__pycache__/
+*.pyc
+*.log
+/shot-*.png

@@ -1,0 +1,99 @@
+{
+  "browser": {
+    "id": "cft",
+    "name": "Chrome for Testing",
+    "version": "158.0.8127.88",
+    "kind": "browser",
+    "size": 214931627,
+    "entry": "chrome-win64/chrome.exe",
+    "license": "Chrome Terms of Service (proprietary, 不随包分发)",
+    "urls": [
+      "https://registry.npmmirror.com/-/binary/chrome-for-testing/158.0.8127.88/win64/chrome-win64.zip",
+      "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/win64/chrome-win64.zip"
+    ],
+    "homepage": "https://googlechromelabs.github.io/chrome-for-testing/",
+    "sha256": "bd953b9f1a09345577cfd4039ede666ad5a2c47d86e5a5bf8ce6c3eb108bf1d9"
+  },
+  "agent": {
+    "id": "browser-use",
+    "name": "browser-use",
+    "version": "1.0.9",
+    "kind": "agent",
+    "size": 47235486,
+    "manifest": "manifest.json",
+    "license": "MIT",
+    "urls": [],
+    "homepage": "https://github.com/browser-use/browser-use",
+    "status": "bundled",
+    "notes": "随 exe 内置（resources/agent/*.zip），首次启动展开到数据目录；不需要用户下载。"
+  },
+  "models": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "models": [
+        "deepseek-chat",
+        "deepseek-reasoner"
+      ],
+      "vision": false
+    },
+    {
+      "id": "moonshot",
+      "name": "月之暗面 Kimi",
+      "baseUrl": "https://api.moonshot.cn/v1",
+      "models": [
+        "kimi-k2-0905-preview",
+        "moonshot-v1-128k"
+      ],
+      "vision": false
+    },
+    {
+      "id": "zhipu",
+      "name": "智谱 GLM",
+      "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+      "models": [
+        "glm-4.6",
+        "glm-4v-plus"
+      ],
+      "vision": true
+    },
+    {
+      "id": "dashscope",
+      "name": "阿里 DashScope",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "models": [
+        "qwen3-max",
+        "qwen-vl-max"
+      ],
+      "vision": true
+    },
+    {
+      "id": "siliconflow",
+      "name": "SiliconFlow",
+      "baseUrl": "https://api.siliconflow.cn/v1",
+      "models": [
+        "deepseek-ai/DeepSeek-V3.2",
+        "Qwen/Qwen3-VL-235B-A22B-Instruct"
+      ],
+      "vision": true
+    },
+    {
+      "id": "ollama",
+      "name": "本地 Ollama",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "models": [
+        "qwen3:8b",
+        "llava:13b"
+      ],
+      "vision": false
+    },
+    {
+      "id": "custom",
+      "name": "自定义 (OpenAI 兼容)",
+      "baseUrl": "",
+      "models": [],
+      "vision": false
+    }
+  ]
+}

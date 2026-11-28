@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+<title>莲舟 · LianZhou</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<!-- 标题栏 -->
+<header class="titlebar">
+  <div class="brand">
+    <span class="logo" id="logoSlot"></span>
+    <span class="brand-name">莲舟</span>
+    <span class="brand-sub">LianZhou</span>
+  </div>
+  <div class="titlebar-mid" id="titlebarMid"></div>
+  <div class="win-controls">
+    <button class="wc" id="btnMin" title="最小化">—</button>
+    <button class="wc" id="btnMax" title="最大化">▢</button>
+    <button class="wc danger" id="btnClose" title="关闭">✕</button>
+  </div>
+</header>
+
+<!-- 引导向导 -->
+<main id="wizard" class="wizard">
+  <aside class="rail">
+    <div class="rail-head">
+      <div class="rail-title">开始使用</div>
+      <div class="rail-sub">三步装好，之后不用再管</div>
+    </div>
+
+    <ol class="steps" id="stepList">
+      <li class="step" data-step="1">
+        <div class="dot">1</div>
+        <div class="step-txt"><b>安装内核</b><span>Chrome for Testing</span></div>
+        <div class="tick" data-tick="1"></div>
+      </li>
+      <li class="step" data-step="2">
+        <div class="dot">2</div>
+        <div class="step-txt"><b>安装引擎</b><span>browser-use</span></div>
+        <div class="tick" data-tick="2"></div>
+      </li>
+      <li class="step" data-step="3">
+        <div class="dot">3</div>
+        <div class="step-txt"><b>配置模型</b><span>国内 API 直连</span></div>
+        <div class="tick" data-tick="3"></div>
+      </li>
+    </ol>
+
+    <div class="rail-foot">
+      <div class="hint" id="railHint">数据目录</div>
+      <code class="path" id="dataPath">…</code>
+    </div>
+  </aside>
+
+  <section class="stage">
+    <!-- Step 1 -->
+    <div class="pane" data-pane="1">
+      <h1>先装内核</h1>
+      <p class="lead">莲舟不自带浏览器。下载 Google 官方的 <b>Chrome for Testing</b> 压缩包，拖进来就行——它不自动更新，版本永远可控。</p>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Chrome for Testing <span class="ver" id="cftVer">—</span></div>
+            <div class="card-meta" id="cftMeta">win64 · zip · 解压即用</div>
+          </div>
+          <button class="btn ghost sm" id="btnOpenCft">打开下载页</button>
+        </div>
+
+        <div class="dropzone" id="dropBrowser">
+          <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          <div class="dz-title">把 chrome-win64.zip 拖到这里</div>
+          <div class="dz-sub">也可以点下面的按钮选择文件 / 文件夹</div>
+        </div>
+
+        <div class="row gap">
+          <button class="btn primary" id="btnDownloadBrowser">应用内下载（镜像）</button>
+          <button class="btn" id="btnPickBrowserZip">选择 zip</button>
+          <button class="btn ghost" id="btnPickBrowserDir">已解压的文件夹</button>
+        </div>
+
+        <div class="progress-wrap" id="browserProgressWrap" hidden>
+          <div class="progress"><div class="bar" id="browserBar"></div></div>
+          <div class="progress-txt" id="browserProgressTxt">准备中…</div>
+        </div>
+      </div>
+
+      <div class="card note">
+        <div class="note-title">为什么用这个包</div>
+        <ul>
+          <li>不会自动升级，CDP 行为不会某天突然变掉</li>
+          <li>zip 解压即用，不写注册表、不装服务</li>
+          <li>莲舟不随包分发浏览器，把 Google 官方链接给你，你自己下更干净</li>
+        </ul>
+      </div>
+
+      <div class="errbox" id="browserErr" hidden></div>
+    </div>
+
+    <!-- Step 2 -->
+    <div class="pane" data-pane="2" hidden>
+      <h1>再装引擎</h1>
+      <p class="lead">引擎是真正“会操作浏览器”的那部分。莲舟目前只配 <b>browser-use</b>：它通过 CDP 驱动上面的内核，MIT 协议。</p>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">browser-use <span class="ver" id="agentVer">—</span></div>
+            <div class="card-meta" id="agentMeta">离线包 · 自带 Python 运行时</div>
+          </div>
+          <span class="pill warn" id="agentPill">离线包构建中</span>
+        </div>
+
+        <p class="muted small" id="agentHint">离线包会把 Python 运行时和依赖一起打进去，你不用装 Python、也不用 pip。</p>
+
+        <div class="dropzone" id="dropAgent">
+          <svg class="dz-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          <div class="dz-title">把引擎包 zip 拖到这里</div>
+          <div class="dz-sub">包里必须有 manifest.json</div>
+        </div>
+
+        <div class="row gap">
+          <button class="btn" id="btnPickAgent">选择引擎包</button>
+          <button class="btn ghost" id="btnSkipAgent">先用内核，稍后再说</button>
+        </div>
+
+        <div class="progress-wrap" id="agentProgressWrap" hidden>
+          <div class="progress"><div class="bar" id="agentBar"></div></div>
+          <div class="progress-txt" id="agentProgressTxt">准备中…</div>
+        </div>
+      </div>
+
+      <div class="errbox" id="agentErr" hidden></div>
+    </div>
+
+    <!-- Step 3 -->
+    <div class="pane" data-pane="3" hidden>
+      <h1>最后配模型</h1>
+      <p class="lead">任何 OpenAI 兼容接口都能用。选个预设，填 Key，点“测试连接”通过就完事。</p>
+
+      <div class="card">
+        <div class="grid2">
+          <label class="field">
+            <span>服务商</span>
+            <select id="modelProvider"></select>
+          </label>
+          <label class="field">
+            <span>模型</span>
+            <input id="modelName" list="modelList" placeholder="例如 deepseek-chat" />
+            <datalist id="modelList"></datalist>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Base URL</span>
+          <input id="modelBaseUrl" placeholder="https://api.deepseek.com/v1" />
+        </label>
+
+        <label class="field">
+          <span>API Key</span>
+          <input id="modelKey" type="password" placeholder="sk-…" autocomplete="off" />
+        </label>
+
+        <label class="check">
+          <input type="checkbox" id="modelVision" />
+          <span>该模型支持图片输入（视觉）。关闭时莲舟只喂 DOM 文本，省钱但看不到画面细节。</span>
+        </label>
+
+        <div class="row gap">
+          <button class="btn" id="btnTestModel">测试连接</button>
+          <button class="btn primary" id="btnFinish">完成，进入工作台</button>
+        </div>
+
+        <div class="testresult" id="modelResult"></div>
+      </div>
+
+      <div class="errbox" id="modelErr" hidden></div>
+    </div>
+
+    <footer class="stage-foot">
+      <button class="btn ghost" id="btnBack">上一步</button>
+      <div class="foot-note" id="footNote"></div>
+      <button class="btn primary" id="btnNext">下一步</button>
+    </footer>
+  </section>
+</main>
+
+<!-- 主界面 -->
+<main id="shell" class="shell" hidden>
+  <section class="browser-pane">
+    <div class="pane-bar">
+      <span class="dot-live"></span>
+      <form class="addr" id="addrForm"><input class="addr-input" id="addrInput" spellcheck="false" placeholder="输入网址，回车打开" autocomplete="off" /></form>
+      <span class="spacer"></span>
+      <button class="chip" id="btnTakeover" title="切到可见窗口，人工接管">接管</button>
+      <button class="chip" id="btnShot" title="重新冒烟截图">自检</button>
+    </div>
+    <div class="viewport" id="viewport">
+      <canvas id="liveCanvas" hidden></canvas>
+      <div class="empty" id="vpEmpty">
+        <span class="logo big" id="logoBig"></span>
+        <div class="empty-title">正在唤醒浏览器…</div>
+        <div class="empty-sub" id="vpEmptySub">内核就绪后，这里就是浏览器画面。</div>
+      </div>
+      <img id="smokeImg" alt="内核自检截图" hidden />
+    </div>
+  </section>
+
+  <aside class="chat-pane">
+    <div class="chat-head">
+      <div class="tabs">
+        <button class="tab active" data-tab="chat">对话</button>
+        <button class="tab" data-tab="steps">步骤</button>
+        <button class="tab" data-tab="artifacts">产物</button>
+      </div>
+      <button class="chip" id="btnSettings" title="设置">设置</button>
+    </div>
+    <div class="chat-body" id="chatBody">
+      <div class="msg sys">
+        <div class="msg-role">莲舟</div>
+        <div class="msg-text">模型已配置，但引擎还没就绪。等 M2 的 browser-use 接上，这里就能直接下任务了。</div>
+      </div>
+    </div>
+    <div class="chat-body" id="stepsBody" hidden><div class="hint-line">还没有步骤。发一条指令试试。</div></div>
+    <div class="chat-body" id="artifactBody" hidden><div class="hint-line">任务下载的文件会出现在这里。</div></div>
+    <div class="chat-input">
+      <textarea id="chatText" rows="2" placeholder="描述你要做的事，例如：帮我搜一下今年医保保费收入并总结三条要点"></textarea>
+      <div class="chat-actions">
+        <select id="sendMode" class="mini">
+          <option value="task">指令</option>
+          <option value="ask">提问</option>
+          <option value="inject">注入</option>
+        </select>
+        <button class="btn sm" id="btnStop" hidden>停止</button>
+        <button class="btn primary sm" id="btnSend" disabled>发送</button>
+      </div>
+    </div>
+  </aside>
+
+  <footer class="statusbar">
+    <span id="statusKernel">内核 —</span>
+    <span class="sep">·</span>
+    <span id="statusAgent">引擎 —</span>
+    <span class="sep">·</span>
+    <span id="statusModel">模型 —</span>
+    <span class="spacer"></span>
+    <button class="link" id="btnDiag">导出诊断</button>
+    <button class="link" id="btnReset">重新配置</button>
+  </footer>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
