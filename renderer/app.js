@@ -22,6 +22,7 @@ const state = {
   registry: null,
   step: 1,
   busy: false,
+  running: false,
   bundled: null,
   smokeShot: sessionStorage.getItem('lz.smoke') || '',
 };
@@ -41,6 +42,7 @@ async function boot() {
   const s = await lz.setup();
   state.setup = s.setup;
   state.settings = s.settings;
+  refreshSendEnabled();
 
   $('dataPath').textContent = state.info.paths.root;
   $('cftVer').textContent = state.registry.browser.version;
@@ -422,6 +424,7 @@ function restoreModelForm() {
     $('modelName').value = state.setup.model.model || (p.models[0] || '');
     $('modelVision').checked = !!state.setup.model.vision;
   }
+  if (state.setup.model?.hasKey) $('modelKey').placeholder = '已保存，留空即沿用';
 }
 
 function modelForm() {
@@ -454,6 +457,10 @@ async function finishSetup() {
   const m = modelForm();
   if (!m.baseUrl || !m.model) {
     showErr('modelErr', 'E303', 'Base URL 和模型名都要填');
+    return;
+  }
+  if (!m.apiKey && !state.setup.model?.hasKey) {
+    showErr('modelErr', 'E302', '还没填 API Key：填一次就会存进设置里，之后不用再填');
     return;
   }
   if (!state.setup.browser) {
@@ -649,7 +656,7 @@ async function bootAgent() {
   }
   setAgentStatus('ready', '引擎 ' + (r.info && r.info.agentVersion ? r.info.agentVersion : 'ready'));
   if (r.browser && r.browser.url) $('addrInput').value = r.browser.url;
-  if (state.setup.model) $('btnSend').disabled = false;
+  refreshSendEnabled();
   addStep({ phase: 'ready', text: '浏览器已就绪：' + ((r.browser && r.browser.browserVersion) || 'Chrome') });
   await placeBrowser();
 }
@@ -775,9 +782,8 @@ function onAgentEvent(msg) {
     if (document.activeElement !== $('addrInput')) $('addrInput').value = d.url || '';
     if (msg.event === 'navigated') setAgentStatus('ready', '引擎 浏览中');
   } else if (msg.event === 'step') {
+    // 最终结果/错误由 sendFromChat 在 task 返回后统一渲染，这里只记步骤，避免同样的话出现两遍
     addStep(d);
-    if (d.phase === 'done') addMsg('sys', d.text || '完成');
-    if (d.phase === 'error') addMsg('err', d.text || '出错');
   } else if (msg.event === 'status') {
     if (d.status === 'broken') {
       setAgentStatus('broken', '引擎 断开');
@@ -864,6 +870,8 @@ async function toggleTakeover() {
 async function stopTask() {
   $('btnStop').hidden = true;
   await lz.agent.cancel();
+  state.running = false;
+  refreshSendEnabled();
   addStep({ phase: 'cancelled', text: '已请求停止' });
 }
 
@@ -887,9 +895,24 @@ function bindAgentUx() {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendFromChat();
     });
   }
+  const sd = $('btnSend');
+  if (sd && !sd.dataset.bound) {
+    sd.dataset.bound = '1';
+    sd.onclick = () => sendFromChat();
+  }
+  refreshSendEnabled();
+}
+
+/* 发送按钮只在「没配模型」或「正在跑」时禁用。
+   之前禁用状态还绑在 bootAgent 是否成功上，引擎没起来就永远点不动、也不给提示。 */
+function refreshSendEnabled() {
+  const sd = $('btnSend');
+  if (!sd) return;
+  sd.disabled = !!state.running || !state.setup.model;
 }
 
 async function sendFromChat() {
+  if (state.running) return;
   const box = $('chatText');
   const text = box.value.trim();
   if (!text) return;
@@ -899,7 +922,8 @@ async function sendFromChat() {
   addMsg('user', '[' + label + '] ' + text);
   box.value = '';
   switchTab('chat');
-  $('btnSend').disabled = true;
+  state.running = true;
+  refreshSendEnabled();
   $('btnStop').hidden = false;
   setAgentStatus('busy', '引擎 执行中…');
   addStep({ phase: 'start', text: '开始执行：' + text });
@@ -909,15 +933,17 @@ async function sendFromChat() {
   } catch (e) {
     r = { ok: false, message: e.message };
   }
+  state.running = false;
   $('btnStop').hidden = true;
-  $('btnSend').disabled = false;
+  refreshSendEnabled();
   setAgentStatus('ready', '引擎 就绪');
   if (!r.ok) {
-    addMsg('err', '[' + (r.code || 'E303') + '] ' + r.message + (r.detail ? '\n' + String(r.detail).slice(0, 400) : ''));
+    addMsg('err', '[' + (r.code || 'E303') + '] ' + (r.message || '任务执行失败') + (r.detail ? '\n' + String(r.detail).slice(0, 400) : ''));
     addStep({ phase: 'error', text: r.message || '执行失败' });
     return;
   }
   if (r.text) addMsg('sys', r.text);
+  else addMsg('sys', r.status === 'completed' ? '完成' : '任务结束：' + (r.status || '未知'));
   addStep({
     phase: r.status,
     text:

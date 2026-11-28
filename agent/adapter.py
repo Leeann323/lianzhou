@@ -411,7 +411,72 @@ class Adapter:
 
 	# ---------- 浏览器 ----------
 
+	async def _hard_reset(self) -> None:
+		"""上一次的 Chrome / 守护进程没死干净时，把残留清掉。
+
+		典型场景：Chrome 被强杀（任务管理器、崩溃）后，profile 里的 lockfile /
+		SingletonLock 还在，下一次拉起会立刻退出或者刚连上就断（CDP 读到 ConnectionClosed）。
+		更常见的是：应用被强杀后 Chrome 变成孤儿进程还活着，占着 profile，
+		新拉起的 Chrome 会立刻退出——只删 lockfile 不够，得把孤儿进程也结束掉。
+		"""
+		await self._cleanup_agent()
+		if self.chrome is not None and self.chrome.poll() is None:
+			try:
+				self.chrome.kill()
+			except Exception:
+				pass
+		self.chrome = None
+		self.port = None
+		self.browser_ws = None
+		if self.browser_link is not None:
+			await self.browser_link.close()
+			self.browser_link = None
+		if self.page_link is not None:
+			await self.page_link.close()
+			self.page_link = None
+		self.page_id = None
+		self._kill_orphan_chrome()
+		if self.profile:
+			for name in ('SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile'):
+				try:
+					os.remove(os.path.join(self.profile, name))
+				except OSError:
+					pass
+
+	def _kill_orphan_chrome(self) -> None:
+		"""结束用我们这个 profile 目录的 chrome.exe（不管是不是本进程拉起的）。"""
+		if not self.profile or not sys.platform.startswith('win'):
+			return
+		script = (
+			"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+			"Where-Object { $_.CommandLine -like '*%s*' } | "
+			'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'
+		) % self.profile.replace("'", "''")
+		try:
+			subprocess.run(
+				['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+				stdin=subprocess.DEVNULL,
+				stdout=subprocess.DEVNULL,
+				stderr=subprocess.DEVNULL,
+				timeout=20,
+				check=False,
+			)
+			log('hard reset: killed chrome processes using', self.profile)
+		except Exception as exc:
+			log('hard reset: kill orphan chrome failed', type(exc).__name__, exc)
+		time.sleep(0.6)
+
 	async def browser_start(self, params: dict) -> dict:
+		"""拉起浏览器并接上 CDP。第一次失败（Chrome 立刻退出、链路立刻断）就清残留重试一次。"""
+		try:
+			return await self._boot(params)
+		except Exception as exc:
+			_ = params
+			log('browser.start failed, reset and retry once:', type(exc).__name__, exc)
+			await self._hard_reset()
+			return await self._boot(params)
+
+	async def _boot(self, params: dict) -> dict:
 		exe = params.get('executablePath') or ''
 		profile = params.get('userDataDir') or ''
 		if not exe or not os.path.isfile(exe):
@@ -1084,16 +1149,42 @@ class Adapter:
 			highlight_actions=bool(params.get('highlightActions', True)),
 		)
 		started = time.time()
-		try:
-			result = await agent.run(
-				max_steps=int(params.get('maxSteps') or 60), timeout=float(params.get('timeout') or 1500)
-			)
-		except asyncio.CancelledError:
-			emit({'event': 'step', 'data': {'phase': 'cancelled', 'text': '任务已停止'}})
-			raise
-		except Exception as exc:
-			emit({'event': 'step', 'data': {'phase': 'error', 'text': f'{type(exc).__name__}: {exc}'}})
-			raise AdapterError('E303', '任务执行失败', f'{type(exc).__name__}: {exc}') from None
+		# 首个 LLM 请求经常在 TLS 读上偶发断掉（ModelTimeoutError / ModelConnectionError），
+		# 换个 Agent 实例重试一次基本就能过；真正配置错（401/402/404）不重试。
+		transient = ('ModelTimeoutError', 'ModelConnectionError', 'ModelAPIError', 'APIConnectionError', 'ReadTimeout')
+		last: Exception | None = None
+		result = None
+		for attempt in (1, 2):
+			try:
+				result = await agent.run(
+					max_steps=int(params.get('maxSteps') or 60), timeout=float(params.get('timeout') or 1500)
+				)
+				break
+			except asyncio.CancelledError:
+				emit({'event': 'step', 'data': {'phase': 'cancelled', 'text': '任务已停止'}})
+				raise
+			except Exception as exc:
+				last = exc
+				name = type(exc).__name__
+				if attempt == 1 and name in transient:
+					log('task: 模型连接失败，重试一次 —', name, exc)
+					emit({'event': 'step', 'data': {'phase': 'retry', 'text': f'模型连接超时，重试一次…（{name}）'}})
+					await asyncio.sleep(2)
+					agent = Agent(
+						task,
+						llm=llm,
+						browser=self.agent_browser,
+						judge=False,
+						highlight_actions=bool(params.get('highlightActions', True)),
+					)
+					continue
+				text = f'{name}: {exc}'.strip()
+				emit({'event': 'step', 'data': {'phase': 'error', 'text': text}})
+				hint = '模型服务连接不稳或超时' if name in transient else '任务执行失败'
+				raise AdapterError('E303', f'{hint}（{name}）', text) from None
+		if result is None:
+			name = type(last).__name__ if last else 'UnknownError'
+			raise AdapterError('E303', f'任务执行失败（{name}）', f'{name}: {last}' if last else '')
 
 		payload = {
 			'ok': result.status == 'completed',

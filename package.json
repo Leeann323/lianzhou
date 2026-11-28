@@ -1,7 +1,7 @@
 {
   "name": "lianzhou",
   "productName": "莲舟",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "莲舟 · Windows 11 浏览器 Agent 工作台",
   "main": "main.js",
   "author": "lianzhou",
@@ -42,14 +42,18 @@
       {
         "from": "dist-agent",
         "to": "agent",
-        "filter": ["*.zip"]
+        "filter": [
+          "*.zip"
+        ]
       }
     ],
     "win": {
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "assets/icon.ico"

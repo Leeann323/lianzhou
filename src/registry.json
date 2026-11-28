@@ -19,13 +19,14 @@
     "name": "browser-use",
     "version": "1.0.9",
     "kind": "agent",
-    "size": 47235486,
+    "size": 47429961,
     "manifest": "manifest.json",
     "license": "MIT",
     "urls": [],
     "homepage": "https://github.com/browser-use/browser-use",
     "status": "bundled",
-    "notes": "随 exe 内置（resources/agent/*.zip），首次启动展开到数据目录；不需要用户下载。"
+    "notes": "随 exe 内置（resources/agent/*.zip），首次启动展开到数据目录；不需要用户下载。",
+    "sha256": "c3cfe1e59472c6bda7d01080b271e4c93e6e04003c5a631259c1580840833929"
   },
   "models": [
     {

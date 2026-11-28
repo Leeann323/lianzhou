@@ -165,8 +165,13 @@ class AgentHost extends EventEmitter {
       const p = this.pending.get(msg.id);
       if (!p) continue;
       this.pending.delete(msg.id);
-      if (msg.error) p.reject(Object.assign(new Error(msg.error.message || '引擎错误'), msg.error));
-      else p.resolve(msg.result);
+      if (msg.error) {
+        // 别让 payload 里的 message:undefined 把 Error 自带的文案覆盖成 undefined
+        const err = new Error(msg.error.message || '引擎错误');
+        for (const [k, v] of Object.entries(msg.error)) if (v !== undefined && v !== null) err[k] = v;
+        if (!err.message) err.message = '引擎错误';
+        p.reject(err);
+      } else p.resolve(msg.result);
     }
   }
 

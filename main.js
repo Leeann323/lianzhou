@@ -161,13 +161,17 @@ ipcMain.handle('setup:save-model', async (_e, model) => {
   const cur = getSettings();
   const providers = { ...(cur.providers || {}) };
   const id = model.providerId || 'custom';
-  providers[id] = { ...(providers[id] || {}), ...model };
+  const prev = providers[id] || {};
+  // 设置页不回显 Key（保存时输入框通常是空的）。空串不能覆盖掉已经存好的 Key，
+  // 否则用户只是进设置看一眼再点「完成」，Key 就没了，发任务必然 E302。
+  const apiKey = String(model.apiKey || '').trim() || String(prev.apiKey || '');
+  providers[id] = { ...prev, ...model, apiKey };
   patchSettings({ providers, activeProvider: id });
   const setup = patchSetup({
-    model: { providerId: id, baseUrl: model.baseUrl, model: model.model, vision: !!model.vision, hasKey: !!model.apiKey },
+    model: { providerId: id, baseUrl: model.baseUrl, model: model.model, vision: !!model.vision, hasKey: !!apiKey },
     currentStep: 4,
   });
-  return { ok: true, setup };
+  return { ok: true, setup, keptKey: !model.apiKey && !!prev.apiKey };
 });
 
 ipcMain.handle('setup:finish', async () => {
@@ -555,7 +559,7 @@ ipcMain.handle('agent:task', async (_e, { text, mode }) => {
     const r = await a.task({ text: prefix + text, model, maxSteps: 60 });
     return { ok: true, ...r };
   } catch (e) {
-    return { ok: false, code: e.code || 'E303', message: e.message, detail: e.detail };
+    return { ok: false, code: e.code || 'E303', message: e.message || '任务执行失败', detail: e.detail };
   }
 });
 
